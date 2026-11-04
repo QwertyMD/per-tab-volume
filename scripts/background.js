@@ -10,6 +10,11 @@ const clamp01 = (value) => {
   return n;
 };
 
+const peekState = (tabId) => {
+  const saved = tabState.get(tabId);
+  return saved ? { ...saved } : null;
+};
+
 const getState = (tabId) => {
   if (!tabState.has(tabId)) {
     tabState.set(tabId, { volume: DEFAULT.volume, muted: DEFAULT.muted });
@@ -28,16 +33,19 @@ const persist = async () => {
   }
 };
 
-const loadPersisted = async () => {
+const updateBadge = (tabId, state) => {
+  const percent = Math.round(state.volume * 100);
+  const text = state.muted ? "M" : percent === 100 ? "" : String(percent);
   try {
-    const { tabVolumes } = await browser.storage.session.get("tabVolumes");
-    if (!tabVolumes || typeof tabVolumes !== "object") return;
-    for (const [key, value] of Object.entries(tabVolumes)) {
-      tabState.set(Number(key), {
-        volume: typeof value.volume === "number" ? clamp01(value.volume) : 1,
-        muted: Boolean(value.muted),
-      });
-    }
+    browser.browserAction.setBadgeText({ tabId, text });
+    browser.browserAction.setBadgeBackgroundColor({
+      tabId,
+      color: state.muted || state.volume === 0 ? "#B3261E" : "#353535",
+    });
+    browser.browserAction.setTitle({
+      tabId,
+      title: state.muted ? "Tab Volume — muted" : `Tab Volume — ${percent}%`,
+    });
   } catch {
   }
 };
@@ -80,21 +88,54 @@ const broadcast = async (tabId, state) => {
   }
 };
 
-const updateBadge = (tabId, state) => {
-  const percent = Math.round(state.volume * 100);
-  const text = state.muted ? "M" : percent === 100 ? "" : String(percent);
+const queryTabContentState = async (tabId) => {
   try {
-    browser.browserAction.setBadgeText({ tabId, text });
-    browser.browserAction.setBadgeBackgroundColor({
-      tabId,
-      color: state.muted || state.volume === 0 ? "#B3261E" : "#353535",
-    });
-    browser.browserAction.setTitle({
-      tabId,
-      title: state.muted ? "Tab Volume — muted" : `Tab Volume — ${percent}%`,
-    });
+    const frames = await browser.webNavigation.getAllFrames({ tabId });
+    const targets = frames?.length ? frames : [{ frameId: 0 }];
+    for (const frame of targets) {
+      try {
+        const reply = await browser.tabs.sendMessage(
+          tabId,
+          { type: "tab-volume:query" },
+          { frameId: frame.frameId }
+        );
+        if (reply && typeof reply.volume === "number") {
+          return {
+            volume: clamp01(reply.volume),
+            muted: Boolean(reply.muted),
+          };
+        }
+      } catch {
+      }
+    }
   } catch {
+    try {
+      const reply = await browser.tabs.sendMessage(tabId, { type: "tab-volume:query" });
+      if (reply && typeof reply.volume === "number") {
+        return {
+          volume: clamp01(reply.volume),
+          muted: Boolean(reply.muted),
+        };
+      }
+    } catch {
+    }
   }
+  return null;
+};
+
+const resolveState = async (tabId) => {
+  const existing = peekState(tabId);
+  if (existing) return existing;
+
+  const fromTab = await queryTabContentState(tabId);
+  if (fromTab) {
+    tabState.set(tabId, fromTab);
+    await persist();
+    updateBadge(tabId, fromTab);
+    return { ...fromTab };
+  }
+
+  return { ...DEFAULT };
 };
 
 const setState = async (tabId, patch) => {
@@ -127,20 +168,47 @@ const setState = async (tabId, patch) => {
   return { ...state };
 };
 
+const loadPersisted = async () => {
+  try {
+    const { tabVolumes } = await browser.storage.session.get("tabVolumes");
+    if (!tabVolumes || typeof tabVolumes !== "object") return;
+    for (const [key, value] of Object.entries(tabVolumes)) {
+      const tabId = Number(key);
+      if (!Number.isFinite(tabId)) continue;
+      tabState.set(tabId, {
+        volume: typeof value.volume === "number" ? clamp01(value.volume) : 1,
+        muted: Boolean(value.muted),
+      });
+    }
+  } catch {
+  }
+};
+
+const restoreUi = async () => {
+  for (const [tabId, state] of tabState) {
+    updateBadge(tabId, state);
+    broadcast(tabId, state).catch(() => {});
+  }
+};
+
+const ready = loadPersisted().then(restoreUi);
+
 browser.runtime.onMessage.addListener((message, sender) => {
   if (!message?.type) return undefined;
 
   if (message.type === "tab-volume:get") {
     const tabId = sender.tab?.id;
     if (tabId == null) return Promise.resolve({ ...DEFAULT });
-    return Promise.resolve({ ...getState(tabId) });
+    return ready.then(() => resolveState(tabId));
   }
 
   if (message.type === "tab-volume:get-active") {
-    return browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+    return ready.then(async () => {
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id) return { ...DEFAULT, tabId: null };
+      const state = await resolveState(tab.id);
       return {
-        ...getState(tab.id),
+        ...state,
         tabId: tab.id,
         title: tab.title || "",
         url: tab.url || "",
@@ -149,16 +217,28 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
 
   if (message.type === "tab-volume:list") {
-    return browser.tabs.query({ currentWindow: true }).then((tabs) => {
+    return ready.then(async () => {
+      const tabs = await browser.tabs.query({ currentWindow: true });
       const entries = [];
+
       for (const tab of tabs) {
         if (tab.id == null) continue;
-        const saved = tabState.get(tab.id);
+
+        const browserMuted = Boolean(tab.mutedInfo?.muted);
+        let saved = peekState(tab.id);
+        if (!saved && (tab.audible || browserMuted)) {
+          const resolved = await resolveState(tab.id);
+          saved = peekState(tab.id) || (
+            resolved.volume !== DEFAULT.volume || resolved.muted ? resolved : null
+          );
+        }
+
         const volume = saved ? saved.volume : DEFAULT.volume;
         const muted = saved ? saved.muted : DEFAULT.muted;
         const customized = Boolean(saved) && (saved.volume !== 1 || saved.muted);
-        const browserMuted = Boolean(tab.mutedInfo?.muted);
+
         if (!tab.audible && !browserMuted && !customized) continue;
+
         entries.push({
           tabId: tab.id,
           title: tab.title || "",
@@ -169,6 +249,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
           muted: muted || browserMuted,
         });
       }
+
       entries.sort((a, b) => {
         if (a.audible !== b.audible) return a.audible ? -1 : 1;
         return String(a.title).localeCompare(String(b.title));
@@ -178,7 +259,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
 
   if (message.type === "tab-volume:update") {
-    return (async () => {
+    return ready.then(async () => {
       let tabId = message.tabId;
       if (tabId == null) {
         const [tab] = await browser.tabs.query({
@@ -189,7 +270,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
       }
       if (tabId == null) throw new Error("No active tab");
       return setState(tabId, message);
-    })();
+    });
   }
 
   return undefined;
@@ -202,16 +283,19 @@ browser.tabs.onRemoved.addListener((tabId) => {
 
 browser.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status !== "complete" || !tabState.has(tabId)) return;
-  const state = getState(tabId);
-  broadcast(tabId, state);
-  syncBrowserMute(tabId, state);
-  updateBadge(tabId, state);
+  ready.then(() => {
+    const state = getState(tabId);
+    broadcast(tabId, state);
+    syncBrowserMute(tabId, state);
+    updateBadge(tabId, state);
+  });
 });
 
 browser.commands.onCommand.addListener(async (command) => {
+  await ready;
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) return;
-  const state = getState(tab.id);
+  const state = await resolveState(tab.id);
 
   if (command === "toggle-mute") {
     await setState(tab.id, { muted: !state.muted });
@@ -231,5 +315,3 @@ browser.commands.onCommand.addListener(async (command) => {
     });
   }
 });
-
-loadPersisted();

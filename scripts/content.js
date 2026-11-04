@@ -67,7 +67,21 @@
   };
 
   browser.runtime.onMessage.addListener((message) => {
-    if (!message || message.type !== "tab-volume:set") return;
+    if (!message || !message.type) return;
+
+    if (message.type === "tab-volume:query") {
+      try {
+        const live = pageApi()?.get?.();
+        if (live && typeof live.volume === "number") {
+          state.volume = live.volume;
+          state.muted = Boolean(live.muted);
+        }
+      } catch {
+      }
+      return Promise.resolve({ volume: state.volume, muted: state.muted });
+    }
+
+    if (message.type !== "tab-volume:set") return;
     if (typeof message.volume === "number") state.volume = message.volume;
     if (typeof message.muted === "boolean") state.muted = message.muted;
     injectHook();
