@@ -115,6 +115,15 @@ const setState = async (tabId, patch) => {
   await syncBrowserMute(tabId, state);
   await broadcast(tabId, state);
   updateBadge(tabId, state);
+  try {
+    await browser.runtime.sendMessage({
+      type: "tab-volume:changed",
+      tabId,
+      volume: state.volume,
+      muted: state.muted,
+    });
+  } catch {
+  }
   return { ...state };
 };
 
@@ -149,20 +158,18 @@ browser.runtime.onMessage.addListener((message, sender) => {
         const muted = saved ? saved.muted : DEFAULT.muted;
         const customized = Boolean(saved) && (saved.volume !== 1 || saved.muted);
         const browserMuted = Boolean(tab.mutedInfo?.muted);
-        if (!tab.audible && !browserMuted && !customized && !tab.active) continue;
+        if (!tab.audible && !browserMuted && !customized) continue;
         entries.push({
           tabId: tab.id,
           title: tab.title || "",
           url: tab.url || "",
           favIconUrl: tab.favIconUrl || "",
           audible: Boolean(tab.audible),
-          active: Boolean(tab.active),
           volume,
           muted: muted || browserMuted,
         });
       }
       entries.sort((a, b) => {
-        if (a.active !== b.active) return a.active ? -1 : 1;
         if (a.audible !== b.audible) return a.audible ? -1 : 1;
         return String(a.title).localeCompare(String(b.title));
       });
