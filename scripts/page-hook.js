@@ -12,6 +12,7 @@
   const byContext = new WeakMap();
   const ours = new WeakSet();
   const mediaEls = new Set();
+  const mediaTarget = new WeakMap();
 
   const nativeConnect = AudioNode.prototype.connect;
   const volumeDesc = Object.getOwnPropertyDescriptor(
@@ -61,8 +62,10 @@
 
   const applyMedia = (el) => {
     try {
-      if (volumeDesc?.set) volumeDesc.set.call(el, level());
-      else el.volume = level();
+      const target = mediaTarget.get(el);
+      const out = target == null ? level() : target * level();
+      if (volumeDesc?.set) volumeDesc.set.call(el, out);
+      else el.volume = out;
     } catch {
     }
   };
@@ -70,6 +73,13 @@
   const trackMedia = (el) => {
     if (!(el instanceof HTMLMediaElement)) return;
     mediaEls.add(el);
+    if (!mediaTarget.has(el)) {
+      try {
+        mediaTarget.set(el, volumeDesc ? volumeDesc.get.call(el) : el.volume);
+      } catch {
+        mediaTarget.set(el, 1);
+      }
+    }
     applyMedia(el);
   };
 
@@ -216,9 +226,11 @@
       get() {
         return volumeDesc.get.call(this);
       },
-      set() {
+      set(v) {
         trackMedia(this);
-        volumeDesc.set.call(this, level());
+        const target = Number(v);
+        mediaTarget.set(this, Number.isFinite(target) ? (target < 0 ? 0 : target > 1 ? 1 : target) : 1);
+        volumeDesc.set.call(this, mediaTarget.get(this) * level());
       },
     });
   }
