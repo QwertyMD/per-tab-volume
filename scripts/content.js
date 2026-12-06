@@ -1,4 +1,5 @@
 (() => {
+  const browser = globalThis.browser ?? globalThis.chrome;
   if (window.__TAB_VOLUME_BRIDGE__) return;
   window.__TAB_VOLUME_BRIDGE__ = true;
 
@@ -66,7 +67,7 @@
     push();
   };
 
-  browser.runtime.onMessage.addListener((message) => {
+  browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || !message.type) return;
 
     if (message.type === "tab-volume:query") {
@@ -78,7 +79,8 @@
         }
       } catch {
       }
-      return Promise.resolve({ volume: state.volume, muted: state.muted });
+      sendResponse({ volume: state.volume, muted: state.muted });
+      return;
     }
 
     if (message.type !== "tab-volume:set") return;
@@ -86,7 +88,7 @@
     if (typeof message.muted === "boolean") state.muted = message.muted;
     injectHook();
     push();
-    return Promise.resolve({ ok: true });
+    sendResponse({ ok: true });
   });
 
   window.addEventListener("message", (event) => {

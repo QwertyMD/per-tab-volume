@@ -201,6 +201,17 @@ body {
   border: none;
 }
 
+.slider::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--thumb-size);
+  height: var(--thumb-size);
+  border: none;
+  border-radius: 50%;
+  background: var(--thumb);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  cursor: grab;
+}
+
 .empty {
   margin: 4px 0 0;
   text-align: center;

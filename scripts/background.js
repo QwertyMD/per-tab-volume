@@ -1,3 +1,6 @@
+const browser = globalThis.browser ?? globalThis.chrome;
+const action = browser.browserAction ?? browser.action;
+
 const DEFAULT = Object.freeze({ volume: 1, muted: false });
 
 const tabState = new Map();
@@ -37,12 +40,12 @@ const updateBadge = (tabId, state) => {
   const percent = Math.round(state.volume * 100);
   const text = state.muted ? "M" : percent === 100 ? "" : String(percent);
   try {
-    browser.browserAction.setBadgeText({ tabId, text });
-    browser.browserAction.setBadgeBackgroundColor({
+    action.setBadgeText({ tabId, text });
+    action.setBadgeBackgroundColor({
       tabId,
       color: state.muted || state.volume === 0 ? "#B3261E" : "#353535",
     });
-    browser.browserAction.setTitle({
+    action.setTitle({
       tabId,
       title: state.muted ? "Tab Volume — muted" : `Tab Volume — ${percent}%`,
     });
@@ -193,7 +196,7 @@ const restoreUi = async () => {
 
 const ready = loadPersisted().then(restoreUi);
 
-browser.runtime.onMessage.addListener((message, sender) => {
+const handleMessage = (message, sender) => {
   if (!message?.type) return undefined;
 
   if (message.type === "tab-volume:get") {
@@ -274,16 +277,26 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
 
   return undefined;
+};
+
+browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const response = handleMessage(message, sender);
+  if (!response) return undefined;
+  Promise.resolve(response).then(sendResponse, () => sendResponse());
+  return true;
 });
 
 browser.tabs.onRemoved.addListener((tabId) => {
-  tabState.delete(tabId);
-  persist();
+  ready.then(() => {
+    tabState.delete(tabId);
+    return persist();
+  });
 });
 
 browser.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.status !== "complete" || !tabState.has(tabId)) return;
+  if (info.status !== "complete") return;
   ready.then(() => {
+    if (!tabState.has(tabId)) return;
     const state = getState(tabId);
     broadcast(tabId, state);
     syncBrowserMute(tabId, state);

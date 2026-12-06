@@ -1,3 +1,5 @@
+const browser = globalThis.browser ?? globalThis.chrome;
+
 const tabsEl = document.getElementById("tabs");
 const emptyEl = document.getElementById("empty");
 const template = document.getElementById("row-template");
